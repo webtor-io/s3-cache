@@ -154,6 +154,13 @@ GET /{key}  Range: bytes=start-end | bytes=start- | bytes=-N (suffix)
   socket, so a slowdown would stall every worker at once and
   `ResponseHeaderTimeout` doesn't apply to H2 streams. One TCP per chunk
   gives independent congestion control.
+- **2 MiB of socket memory reserved per upstream connection**
+  (`SO_RESERVE_MEM`, `reserveSocketMemory` in `configure.go`) — the page
+  cache of served chunks fills the pod's memory limit, and when reclaim is
+  inefficient the kernel cuts the receive window of every socket in the
+  cgroup to 4 segments: under 1 MB/s per connection, 7 s per chunk, with
+  the upstream and the network both fine. Seen as `rcv_ssthresh` ≈ 5.6 KB in
+  `ss -ti`. Best effort: where the kernel refuses it, nothing changes.
 - **TTFB / dial / TLS timeouts of 3s each** — stuck connections fail fast,
   the upstream then errors out rather than hanging the chunk forever.
 - **Detached chunk fetches (do NOT re-attach them to the request ctx)** —
