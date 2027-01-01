@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"net"
 	"net/http"
+	"syscall"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -66,6 +67,7 @@ func run(c *cli.Context) error {
 			DialContext: (&net.Dialer{
 				Timeout:   3 * time.Second,
 				KeepAlive: 30 * time.Second,
+				Control:   reserveSocketMemory,
 			}).DialContext,
 			TLSHandshakeTimeout: 3 * time.Second,
 		},
@@ -97,4 +99,27 @@ func run(c *cli.Context) error {
 		return err
 	}
 	return nil
+}
+
+const (
+	// soReserveMem is SO_RESERVE_MEM (Linux 5.17+). The syscall package lacks it.
+	soReserveMem = 73
+	// upstreamSocketReserve holds a receive window of about 1 MiB: a 4 MiB
+	// chunk then needs ~4 round trips even under memory pressure.
+	upstreamSocketReserve = 2 << 20
+)
+
+// reserveSocketMemory keeps the receive window of upstream connections open
+// while the cgroup is under memory pressure. The page cache of served chunks
+// fills the cgroup up to its limit, so reclaim is the normal state here, and
+// whenever it is inefficient the kernel cuts the window of every socket of the
+// cgroup to 4 segments: below 1 MB/s per connection, 7 s per chunk. Reserved
+// memory is exempt from that cut.
+//
+// Best effort: an old kernel, a process outside a memory cgroup or a full
+// cgroup refuses the option, and the connection works as it did without it.
+func reserveSocketMemory(_, _ string, c syscall.RawConn) error {
+	return c.Control(func(fd uintptr) {
+		_ = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, soReserveMem, upstreamSocketReserve)
+	})
 }
